@@ -7,7 +7,7 @@
 # does not have (e.g. the 2.34 libpthread merge) and the rebuilt driver would
 # fail to load.  debian:9 also happens to ship GCC 6.3.0 — the same compiler
 # family Benro/Snoppa used for the stock build.
-FROM debian:9
+FROM debian:13
 
 ENV DEBIAN_FRONTEND=noninteractive
 
