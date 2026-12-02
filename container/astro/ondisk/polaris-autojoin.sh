@@ -44,13 +44,35 @@ purge() {
     sleep 1
 }
 
+# BEGIN ap-config-guard
+# A hostapd config is usable only if it is non-empty and still names its interface. A truncated
+# write once left hostapd with "Interface name not specified" on every boot, and nothing here
+# could reach the device again, so no file is ever installed (or restored) without this check.
+ap_config_ok() { [ -s "$1" ] && grep -q '^interface=' "$1"; }
+
+# Put a new channel and band into the live AP config. Returns non-zero, leaving the live
+# file untouched, if the rewrite fails or comes out unusable.
+write_ap_channel() { # CHANNEL MODE
+    sed -e "s/^channel=.*/channel=$1/" -e "s/^hw_mode=.*/hw_mode=$2/" \
+        "$HAPCONF" > "$HAPCONF.new" || { say "could not write $HAPCONF.new"; rm -f "$HAPCONF.new"; return 1; }
+    if ! ap_config_ok "$HAPCONF.new"; then
+        say "refusing to install a truncated hostapd config"
+        rm -f "$HAPCONF.new"
+        return 1
+    fi
+    mv "$HAPCONF.new" "$HAPCONF"
+}
+# END ap-config-guard
+
 restore_ap() {
-    if [ -f "$HAPCONF.autojoin-bak" ]; then
+    if [ -f "$HAPCONF.autojoin-bak" ] && ap_config_ok "$HAPCONF.autojoin-bak"; then
         cp "$HAPCONF.autojoin-bak" "$HAPCONF"
         for p in $(ps 2>/dev/null | grep '[h]ostapd' | awk '{print $1}'); do kill "$p" 2>/dev/null; done
         sleep 2
         ( cd /app/wifi && ./hostapd -B "$HAPCONF" >/dev/null 2>&1 )
         say "AP restored to its original configuration"
+    else
+        say "no usable AP backup to restore"
     fi
 }
 
@@ -94,13 +116,14 @@ else                             CH=$(( (FREQ - 2407) / 5 )); fi
 say "found $SSID on $FREQ MHz (channel $CH), strongest BSS"
 
 # ---- rule 1: move the AP to that channel, if it is not already there ------
+# The live config must be usable before it is touched; if it is not, put the backup back and stop.
+ap_config_ok "$HAPCONF" || { say "$HAPCONF is missing or has no interface -- restoring the backup"; restore_ap; purge; exit 5; }
 APCH=$(sed -n 's/^channel=\([0-9]*\)/\1/p' "$HAPCONF" | head -1)
 if [ "$APCH" != "$CH" ]; then
     say "AP is on channel $APCH -- moving it to $CH (single radio: both must share one channel)"
     [ -f "$HAPCONF.autojoin-bak" ] || cp "$HAPCONF" "$HAPCONF.autojoin-bak"
     if [ "$FREQ" -ge 5000 ]; then MODE=a; else MODE=g; fi
-    sed -e "s/^channel=.*/channel=$CH/" -e "s/^hw_mode=.*/hw_mode=$MODE/" \
-        "$HAPCONF" > "$HAPCONF.new" && mv "$HAPCONF.new" "$HAPCONF"
+    write_ap_channel "$CH" "$MODE" || { restore_ap; purge; exit 5; }
     # the station interface must not exist while hostapd restarts
     ifconfig "$IFACE" down 2>/dev/null
     "$WDIR/iw" dev "$IFACE" del 2>/dev/null

@@ -10,6 +10,16 @@
   Extreme PLUS, not with a SanDisk Extreme) and for following Benro's official
   update steps exactly.
 
+### Fixed — autojoin could leave the access point without a usable config
+- `polaris-autojoin.sh` rewrote `/app/wifi/hostapd.conf` through a temp file and moved it
+  into place without looking at it, so a failed or truncated write could leave hostapd
+  with no interface to start on. The rewrite now refuses to install a file that is empty
+  or has no `interface=` line (the live file is left as it was), the backup is only used
+  if it is itself usable, and autojoin stops and restores the backup when the live config
+  is already unusable. `tests/test_autojoin_ap_write.sh` runs the guard against temp files.
+  (Another writer, the stock `polaris_wifi_bt`, may also have been involved in the
+  reported incident; this closes the one write we control.)
+
 ### Fixed — baked-in install (`--astro-autostart`)
 - `polaris-trackwatch.sh`, `camera-death-watch.sh` and `wifi-watch.sh` never
   started, because the boot hook only launched them from the SD card's
