@@ -13,3 +13,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # The base image must stay on debian:9 (stretch): its cross toolchain targets
+      # glibc 2.24 / GCC 6.3, matching the camera's libc. A newer Debian would emit
+      # symbol versions the device lacks and break the byte-reproducible build.
+      - dependency-name: "debian"
+        update-types: ["version-update:semver-major"]
