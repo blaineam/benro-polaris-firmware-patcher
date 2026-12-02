@@ -6,8 +6,25 @@
 #include "polaris-jog.h"
 #include "polaris-link.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Append formatted text at out+n without ever writing past cap. snprintf returns the length it
+ * WANTED, so `n = sn_append(out, cap < 0 ? 0 : (size_t)cap, n, ...)` underflows once output is truncated; this
+ * keeps n within [0, cap-1] instead. */
+static int sn_append(char *out, size_t cap, int n, const char *fmt, ...) {
+    va_list ap; int w;
+    if (cap == 0) return 0;
+    if (n < 0) n = 0;
+    if ((size_t)n >= cap) n = (int)(cap - 1);
+    va_start(ap, fmt);
+    w = vsnprintf(out + n, cap - (size_t)n, fmt, ap);
+    va_end(ap);
+    if (w < 0) return n;
+    if ((size_t)w >= cap - (size_t)n) return (int)(cap - 1);
+    return n + w;
+}
 
 /* Opcode pairs per axis, from docs/APP-PROTOCOL.md. */
 static const struct { int fast; int slow; const char *name; } AXIS[JOG_AXES] = {
@@ -174,15 +191,15 @@ int jog_active(void) {
 int jog_status_json(char *out, int cap) {
     double now = plink_now_ms();
     int n = 0, i;
-    n += snprintf(out + n, cap - n, "{\"active\":%s,\"axes\":{", jog_active() ? "true" : "false");
+    n = sn_append(out, cap < 0 ? 0 : (size_t)cap, n, "{\"active\":%s,\"axes\":{", jog_active() ? "true" : "false");
     for (i = 0; i < JOG_AXES; i++) {
         const axis_state_t *s = &g_ax[i];
         double left = (s->pressed || s->speed) ? s->lease_ms - now : 0;
-        n += snprintf(out + n, cap - n,
+        n = sn_append(out, cap < 0 ? 0 : (size_t)cap, n,
                       "%s\"%s\":{\"speed\":%d,\"gear\":%d,\"lease_ms\":%.0f}",
                       i ? "," : "", AXIS[i].name, s->speed, s->gear,
                       left > 0 ? left : 0);
     }
-    n += snprintf(out + n, cap - n, "}}");
+    n = sn_append(out, cap < 0 ? 0 : (size_t)cap, n, "}}");
     return n;
 }

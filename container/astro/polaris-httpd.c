@@ -132,6 +132,17 @@ static void set_status(const char *s) {
     if (fd >= 0) { write(fd, s, strlen(s)); close(fd); }
 }
 
+/* An environment value that is about to be spliced into a shell command: digits and '.' only,
+ * otherwise the default. */
+static void env_plain_num(const char *name, const char *def, char *out, size_t cap) {
+    const char *v = getenv(name);
+    size_t i;
+    if (!v || !*v || strlen(v) >= cap) { snprintf(out, cap, "%s", def); return; }
+    for (i = 0; v[i]; i++)
+        if (!((v[i] >= '0' && v[i] <= '9') || v[i] == '.')) { snprintf(out, cap, "%s", def); return; }
+    snprintf(out, cap, "%s", v);
+}
+
 static void read_file(const char *path, char *buf, size_t cap) {
     int fd = open(path, O_RDONLY);
     ssize_t n = 0;
@@ -148,9 +159,9 @@ static void read_tail(const char *path, char *buf, size_t cap) {
     int fd;
     ssize_t n;
     buf[0] = 0;
-    if (stat(path, &st) != 0) return;
     fd = open(path, O_RDONLY);
     if (fd < 0) return;
+    if (fstat(fd, &st) != 0) { close(fd); return; }
     if ((size_t)st.st_size > cap - 1)
         lseek(fd, st.st_size - (off_t)(cap - 1), SEEK_SET);
     n = read(fd, buf, cap - 1);
@@ -2960,11 +2971,13 @@ static void handle(int fd) {
             if (cl >= sizeof cat) cl = sizeof cat - 1;
             memcpy(cat, ents[i].rel, cl); cat[cl] = 0;
             json_escape(ents[i].rel, esc, sizeof esc);
-            o += (size_t)snprintf(out + o, ocap - o,
+            { int w = snprintf(out + o, ocap - o,
                 "%s{\"path\":\"%s\",\"cat\":\"%s\",\"size\":%ld,\"mtime\":%ld}",
                 i ? "," : "", esc, cat, ents[i].size, ents[i].mtime);
+              if (w > 0) o += ((size_t)w < ocap - o) ? (size_t)w : ocap - o - 1; }
         }
-        o += (size_t)snprintf(out + o, ocap - o, "]}");
+        { int w = snprintf(out + o, ocap - o, "]}");
+          if (w > 0) o += ((size_t)w < ocap - o) ? (size_t)w : ocap - o - 1; }
         respond(fd, 200, "application/json", out, o);
         free(out); free(ents);
         return;
@@ -4025,10 +4038,13 @@ static void handle(int fd) {
                     memset(psk, 0, sizeof psk);
                     return;
                 }
-                f = fopen(tmp, "w");
+                { int tfd;
+                  unlink(tmp);                       /* never write through a planted link */
+                  tfd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+                  f = tfd >= 0 ? fdopen(tfd, "w") : NULL;
+                  if (tfd >= 0 && !f) close(tfd); }
                 if (!f) { respond_json(fd, "{\"ok\":false,\"error\":\"cannot stage the key\"}");
                           memset(psk, 0, sizeof psk); return; }
-                chmod(tmp, 0600);
                 fputs(psk, f);
                 fclose(f);
                 memset(psk, 0, sizeof psk);          /* out of our memory too */
@@ -4215,15 +4231,16 @@ static void handle(int fd) {
                         "\"mount is not aligned -- guiding would move it against an unknown pointing\"}");
                     return;
                 }
-                { char cmd[640];
+                { char cmd[640], dry[8], ivl[16], thr[16];
+                  env_plain_num("GUIDE_DRY_RUN", "0", dry, sizeof dry);
+                  env_plain_num("GUIDE_INTERVAL", "30", ivl, sizeof ivl);
+                  env_plain_num("GUIDE_THRESH", "60", thr, sizeof thr);
                   snprintf(cmd, sizeof cmd,
                      "LAT=%.6f LON=%.6f FOCAL_MM=%.0f DRY_RUN=%s INTERVAL=%s THRESH_ARCSEC=%s "
                      "setsid sh %s/polaris-guide.sh --ra %.6f --dec %.6f "
                      "</dev/null >/tmp/guide.out 2>&1 &",
                      g_lat, g_lon, g_focal,
-                     getenv("GUIDE_DRY_RUN") ? getenv("GUIDE_DRY_RUN") : "0",
-                     getenv("GUIDE_INTERVAL") ? getenv("GUIDE_INTERVAL") : "30",
-                     getenv("GUIDE_THRESH") ? getenv("GUIDE_THRESH") : "60",
+                     dry, ivl, thr,
                      g_astro, ra, dec);
                   if (system(cmd) == -1) {} }
             } else {

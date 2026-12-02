@@ -2,6 +2,11 @@
 
 ## Unreleased — astro merged into `main` (very experimental)
 
+### Fixed
+- Hardening from code scanning: programme previews, jog status and the media listing can no longer write past
+  their buffer when output is truncated; the Wi-Fi key staging file is created with `O_NOFOLLOW`/`O_EXCL`; the
+  guiding launcher accepts only plain numbers from its `GUIDE_*` environment variables.
+
 ### Changed
 - **The astro features are now labelled very experimental** in the README,
   `docs/ASTRO.md`, `docs/NETWORKING.md` and the bundle's `README.txt`. None of it

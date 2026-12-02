@@ -6,10 +6,27 @@
 #include "polaris-prog.h"
 #include "polaris-link.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+/* Append formatted text at out+n without ever writing past cap. snprintf returns the length it
+ * WANTED, so `n = sn_append(out, cap, n, ...)` underflows once output is truncated; this
+ * keeps n within [0, cap-1] instead. */
+static int sn_append(char *out, size_t cap, int n, const char *fmt, ...) {
+    va_list ap; int w;
+    if (cap == 0) return 0;
+    if (n < 0) n = 0;
+    if ((size_t)n >= cap) n = (int)(cap - 1);
+    va_start(ap, fmt);
+    w = vsnprintf(out + n, cap - (size_t)n, fmt, ap);
+    va_end(ap);
+    if (w < 0) return n;
+    if ((size_t)w >= cap - (size_t)n) return (int)(cap - 1);
+    return n + w;
+}
 
 /* The head answers a remaining-count request and expects the next one straight
  * away. "Straight away" from a phone is as fast as the UI can re-issue it; we
@@ -494,11 +511,11 @@ int prog_plc_preview(const plc_params_t *p, char *out, size_t outcap) {
     char pan[24], tilt[24], roll[24], tm[24];
     double last_t = 0;
     if (!p) { if (outcap) out[0] = 0; return 0; }
-    n += snprintf(out + n, outcap - n, "1&%d&2&step:1;#", PROG_CMD_PLC);
+    n = sn_append(out, outcap, n, "1&%d&2&step:1;#", PROG_CMD_PLC);
     /* Photo track (item 1), if any photos are wanted. */
     if (p->photo_interval_s > 0) {
         fmt_num(tm, sizeof tm, p->photo_interval_s);
-        n += snprintf(out + n, outcap - n,
+        n = sn_append(out, outcap, n,
             "\n1&%d&2&step:2;item:1;point:1;time:0;para:%ld,%s;#",
             PROG_CMD_PLC, p->photo_count, tm);
     }
@@ -509,7 +526,7 @@ int prog_plc_preview(const plc_params_t *p, char *out, size_t outcap) {
         fmt_num(tilt, sizeof tilt, p->keys[i].tilt);
         fmt_num(roll, sizeof roll, p->keys[i].roll);
         fmt_num(tm,   sizeof tm,   p->keys[i].t_s);
-        n += snprintf(out + n, outcap - n,
+        n = sn_append(out, outcap, n,
             "\n1&%d&2&step:2;item:3;point:%d;time:%s;para:%s,%s,%s;mode:%d;#",
             PROG_CMD_PLC, i + 1, tm, pan, tilt, roll, p->hold ? 1 : 0);
         last_t = p->keys[i].t_s;
@@ -517,7 +534,7 @@ int prog_plc_preview(const plc_params_t *p, char *out, size_t outcap) {
     /* END_POINT carries the per-track counts and the last time. item2 (camera
      * params) is unused here, so its count is 0. */
     fmt_num(tm, sizeof tm, last_t);
-    n += snprintf(out + n, outcap - n,
+    n = sn_append(out, outcap, n,
         "\n1&%d&2&step:3;item1:%d,%s;item2:0,%s;item3:%d,%s;#",
         PROG_CMD_PLC,
         p->photo_interval_s > 0 ? 1 : 0, tm,
@@ -648,14 +665,14 @@ static int pathlapse_frames(const pathlapse_params_t *p, char *out, size_t cap) 
     char iv[24], tm[24], pt[192];
     double cum = 0; long total = 0;
     fmt_num(iv, sizeof iv, p->interval_s);
-    n += snprintf(out + n, cap - n, "1&%d&2&step:1;#", PROG_CMD_LAPSE);
+    n = sn_append(out, cap, n, "1&%d&2&step:1;#", PROG_CMD_LAPSE);
     for (i = 0; i < p->n_wp; i++) {
         pathlapse_point(p, i, iv, &cum, &total, &unlimited, pt, sizeof pt);
-        n += snprintf(out + n, cap - n, "\n1&%d&2&%s#", PROG_CMD_LAPSE, pt);
+        n = sn_append(out, cap, n, "\n1&%d&2&%s#", PROG_CMD_LAPSE, pt);
     }
     /* SEND_END with the point count, total seconds, and total frames. */
     fmt_num(tm, sizeof tm, cum);
-    n += snprintf(out + n, cap - n,
+    n = sn_append(out, cap, n,
         "\n1&%d&2&step:3;point:%d;time:%s;photoCnt:%ld;;preview:0;#",
         PROG_CMD_LAPSE, p->n_wp, tm, unlimited ? -1 : total);
     return n;
@@ -769,7 +786,7 @@ int prog_grail_enabled(void) { return g_grail_on; }
  * so a return >= cap means it would not fit. */
 static int grail_curve_frame(const grail_params_t *p, char *out, size_t cap) {
     int i, n = 0;
-    n += snprintf(out + n, cap - n, "step:%d;nodeCnt:%d;para:",
+    n = sn_append(out, cap, n, "step:%d;nodeCnt:%d;para:",
                   GRAIL_STEP_SET_CURVE, p->n_nodes);
     for (i = 0; i < p->n_nodes; i++) {
         char ev[24];
@@ -851,7 +868,7 @@ int prog_grail_preview(const grail_params_t *p, char *out, size_t outcap) {
     if (!p) { if (outcap) out[0] = 0; return 0; }
     nf = grail_frames(p, frames);
     for (i = 0; i < nf; i++)
-        n += snprintf(out + n, outcap - n, "%s1&%d&2&%s#",
+        n = sn_append(out, outcap, n, "%s1&%d&2&%s#",
                       i ? "\n" : "", PROG_CMD_GRAIL, frames[i]);
     return n;
 }
@@ -1036,10 +1053,10 @@ int prog_status_json(char *out, int cap) {
                      : g.kind == PROG_PLC   ? "program"
                      : g.kind == PROG_PATHLAPSE ? "pathlapse"
                      : g.kind == PROG_SUN   ? "sun" : "none";
-    n += snprintf(out + n, cap - n, "{\"kind\":\"%s\"", kind);
+    n = sn_append(out, cap, n, "{\"kind\":\"%s\"", kind);
     if (g.kind == PROG_NONE) return n + snprintf(out + n, cap - n, "}");
 
-    n += snprintf(out + n, cap - n,
+    n = sn_append(out, cap, n,
         ",\"elapsed_s\":%.0f,\"total\":%ld,\"remaining\":%ld,\"unlimited\":%s,"
         "\"paused\":%s,\"preview\":%s,\"stale\":%s",
         (plink_now_ms() - g.started_ms) / 1000.0,
@@ -1053,15 +1070,15 @@ int prog_status_json(char *out, int cap) {
         (g.paused == 2) ? "true" : "false",
         g.stale ? "true" : "false");
     if (g.total > 0 && g.remaining >= 0)
-        n += snprintf(out + n, cap - n, ",\"taken\":%ld", g.total - g.remaining);
+        n = sn_append(out, cap, n, ",\"taken\":%ld", g.total - g.remaining);
     if (g.kind == PROG_PANO)
-        n += snprintf(out + n, cap - n,
+        n = sn_append(out, cap, n,
             ",\"cols\":%d,\"rows\":%d,\"per_spot\":%d,\"interval_s\":%d,\"start_dir\":%d",
             g.pano.h_num, g.pano.v_num, g.pano.per_spot, g.pano.interval_s, g.pano.start_dir);
     if (g.kind == PROG_LAPSE)
-        n += snprintf(out + n, cap - n, ",\"interval_s\":%.3f,\"fps\":%d",
+        n = sn_append(out, cap, n, ",\"interval_s\":%.3f,\"fps\":%d",
                       g.lapse.interval_s, g.lapse.fps);
     if (g.kind == PROG_FOCUS)
-        n += snprintf(out + n, cap - n, ",\"shots\":%d", g.focus.shots);
+        n = sn_append(out, cap, n, ",\"shots\":%d", g.focus.shots);
     return n + snprintf(out + n, cap - n, "}");
 }
