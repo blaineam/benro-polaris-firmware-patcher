@@ -2817,6 +2817,43 @@ static int serve_asset(int fd, const char *path) {
     return 0;
 }
 
+/* Value of header `name` (e.g. "Origin") from the request head, copied into out.
+ * Only the header block is searched, never the body. Returns 1 if present. */
+static int req_header(const char *req, const char *name, char *out, size_t cap) {
+    const char *end = strstr(req, "\r\n\r\n");
+    size_t nl = strlen(name);
+    const char *p = strstr(req, "\r\n");
+    while (p && (!end || p < end)) {
+        p += 2;
+        if (!strncasecmp(p, name, nl) && p[nl] == ':') {
+            size_t i = 0;
+            p += nl + 1;
+            while (*p == ' ' || *p == '\t') p++;
+            while (*p && *p != '\r' && *p != '\n' && i + 1 < cap) out[i++] = *p++;
+            out[i] = 0;
+            return 1;
+        }
+        p = strstr(p, "\r\n");
+    }
+    return 0;
+}
+
+/* A browser tags every cross-origin request with Origin. This device has no
+ * login (it lives on the camera's own network), so without this check any web
+ * page open on a phone joined to that network could POST to it -- change the
+ * saved Wi-Fi, slew the mount -- because the CORS header below is "*".
+ * Non-browser clients (NINA, SkySafari, curl) send no Origin and are unaffected;
+ * the device's own page sends an Origin whose host:port equals Host. */
+static int origin_is_foreign(const char *req) {
+    char origin[256], host[256];
+    const char *o;
+    if (!req_header(req, "Origin", origin, sizeof origin)) return 0;
+    if (!req_header(req, "Host", host, sizeof host)) return 1;
+    o = strstr(origin, "://");
+    if (!o) return 1;                         /* "null" and anything odd */
+    return strcasecmp(o + 3, host) != 0;
+}
+
 static void handle(int fd) {
     char req[8192], *body = NULL;
     ssize_t n;
@@ -2863,6 +2900,12 @@ static void handle(int fd) {
     if (sscanf(req, "%15s %1023s", method, target) != 2) return;
 
     if (!strcmp(method, "OPTIONS")) { respond(fd, 200, "text/plain", "", 0); return; }
+
+    if (strcmp(method, "GET") && strcmp(method, "HEAD") && origin_is_foreign(req)) {
+        static const char M[] = "cross-origin writes are refused";
+        respond(fd, 403, "text/plain", M, sizeof M - 1);
+        return;
+    }
 
     snprintf(path, sizeof path, "%s", target);
     qs = strchr(path, '?');
